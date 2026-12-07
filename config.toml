@@ -3,21 +3,29 @@
 # (same layout, only the keys you change; it is git-ignored).
 
 [model]
-# Unsloth Dynamic IQ4_XS: 14.35 GB, the IQ4_XS build that fits a 16 GB GPU.
-# It includes the model's MTP layer, used by server.mtp.
-# Alternative: repo = "bartowski/Qwen3.8-27B-GGUF", file = "Qwen3.8-27B-IQ4_XS.gguf"
-# (15.48 GB, mmproj_file = "mmproj-Qwen3.8-27B-f16.gguf").
-repo = "unsloth/Qwen3.8-27B-GGUF"
-revision = "main"
-file = "Qwen3.8-27B-UD-IQ4_XS.gguf"
+# Unsloth Dynamic IQ4_XS, a GGUF split into two files (32.04 GB together):
+#   -00001-of-00002  20.52 GB  the model itself, including the MTP layer used by server.mtp
+#   -00002-of-00002  11.52 GB  the n-gram embedding table, which llama.cpp reads from disk
+#                              on demand: it takes neither VRAM nor RAM
+# `file` names the first part; the other parts are downloaded with it.
+# Other quants live in sibling folders of the same repo, e.g. the smaller
+# "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf" (19.36 GB + the same table).
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+# A commit of the repository: the one of 7 December 2026, with the official MTP layer.
+# The repository replaces its files from time to time, and `qwen download` deletes a file
+# that differs from the revision and downloads it again in full. With a branch such as
+# "main" here, any download or setup can turn into a 20 GB one. To update the model, put
+# a newer commit here.
+revision = "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+file = "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 # Vision projector, downloaded with `qwen download --vision`.
 mmproj_file = "mmproj-F16.gguf"
 dir = "models"
 # Model name reported by the OpenAI-compatible API.
-alias = "qwen3.8-27b"
+alias = "qwen4-35b-a3b"
 
 [llama_cpp]
-# "latest" installs the newest build at install time; pin a tag such as "b12728" to freeze it.
+# "latest" installs the newest build at install time; pin a tag such as "b13045" to freeze it.
 release = "latest"
 # "auto" picks the newest CUDA build your driver supports (CPU without an NVIDIA GPU).
 # Explicit values: "cuda-13.5", "cuda-12.4", "vulkan", "cpu".
@@ -29,20 +37,36 @@ server = ""
 [server]
 host = "127.0.0.1"
 port = 8080
-# Context window in tokens. 0 picks the largest context that fits in the free VRAM with
-# every layer on the GPU, so it adapts to the GPU and to what else is using VRAM: 20-26K
-# tokens on a 16 GB card (RTX 4080, RTX 5070 Ti) with a typical Windows desktop.
-# The model supports up to 262144; the KV cache costs ~34 KiB per token at q8_0.
-# A fixed value larger than what fits pushes layers to the CPU, or worse, makes the driver
-# move VRAM into system RAM, which halves the speed and makes it erratic.
+# Context window in tokens. The model supports up to 1048576; each token of context costs
+# ~14 KiB of VRAM at q8_0, so 65536 tokens take ~0.9 GiB and 262144 take ~3.4 GiB.
+# 0 is automatic: the largest context that fits in the free VRAM together with the whole
+# model, but at least min_ctx_size. When the model and min_ctx_size tokens do not fit
+# (GPUs with less than ~24 GB), the context is min_ctx_size.
 ctx_size = 0
-# "auto" lets llama.cpp fit as many layers on the GPU as the free VRAM allows
-# (the rest run on the CPU). A number forces that many layers onto the GPU.
+min_ctx_size = 65536
+# "auto" places the weights for the free VRAM (see moe_cache). A number forces that many
+# layers onto the GPU and turns the automatic placement off.
 gpu_layers = "auto"
-# VRAM in MiB that automatic fitting leaves free. Windows, browsers and launchers keep
+# What to do when the model does not fit in the free VRAM. Its 256 experts per layer are
+# 16.3 of its 18.2 GiB, and a token uses only 8 of them. Speeds are for an RTX 4080 (16 GB).
+#   "auto"  keep all experts in RAM and give the VRAM that is left to a cache of the most
+#           used ones: ~8.5 GiB of cache, 84 tokens/s. That needs ~16 GiB of RAM available
+#           when the server starts; with less, llama.cpp reads experts from disk (60 tokens/s,
+#           and prompts are processed 4 times slower), so "auto" then uses the placement
+#           of "off" if there is RAM for that (~12 GiB).
+#   "off"   llama.cpp's own placement: the experts of as many layers as fit go to the GPU,
+#           the other layers' experts run on the CPU. 68-70 tokens/s, and prompts are
+#           processed 1.4 times faster than with the cache.
+#   a size in MiB forces a cache of that size.
+moe_cache = "auto"
+# VRAM in MiB that the placement leaves free. Windows, browsers and launchers keep
 # allocating VRAM while the server runs; with less than ~1 GiB spare the driver starts
 # swapping the model's memory to system RAM.
 fit_target_mib = 1024
+# How llama.cpp loads the model file. "mmap" maps it, so Windows can take the RAM back
+# when other programs need it. "auto" also pins the experts in RAM (up to half of the RAM
+# minus 4 GiB): no faster in tests, and that RAM is lost to everything else.
+load_mode = "mmap"
 # KV cache precision: f16, q8_0, q4_0. q8_0 halves memory at negligible quality cost.
 cache_type_k = "q8_0"
 cache_type_v = "q8_0"
@@ -50,22 +74,24 @@ flash_attn = "on"
 # Concurrent request slots; each one keeps its own recurrent state.
 parallel = 1
 batch_size = 2048
-# Tokens per GPU step during prompt processing. 256 rather than llama.cpp's 512: on a
-# 16 GB card it frees VRAM for ~7K more tokens of context at ~4% slower prompt processing.
-ubatch_size = 256
-# CPU threads for layers that run on the CPU; 0 lets llama.cpp decide.
+# Tokens per GPU step during prompt processing. With the experts in RAM, every step
+# uploads the experts it uses, so large steps are much faster: 1,300 tokens/s at 2048,
+# 940 at 1024, 90 at 256. A step of 2048 tokens takes ~2 GiB of VRAM off the expert cache.
+ubatch_size = 2048
+# CPU threads for the parts that run on the CPU; 0 lets llama.cpp decide.
 threads = 0
 # Image input; needs the projector (`qwen download --vision`, ~0.9 GB).
 vision = false
 # Keep the projector on the GPU. Off leaves VRAM to the model and encodes images on the CPU.
 mmproj_offload = false
-# Speculative decoding with the model's built-in MTP layer: ~1.5x faster generation
-# (RTX 5070 Ti: 70 vs 47 tokens/s), but it takes ~0.5 GiB of VRAM, which the automatic
-# context gives up: on a 16 GB card the context drops to ~13K tokens.
+# Speculative decoding with the model's built-in MTP layer. On a 16 GB card it brought
+# nothing: with the experts of some layers on the CPU, 71 tokens/s with two draft tokens
+# and 65 with three, against 68-70 without (RTX 4080), and no gain with the expert cache.
+# Not tested on a GPU that holds the whole model, where it may pay off.
 # Try it with: .\serve.ps1 --mtp
 mtp = false
 mtp_draft_max = 2
-# Thinking depth: "xhigh" (model default, longest), "medium", "low", or "off"
+# Thinking depth: "xhigh" (longest), "high" (the model's own default), "low", or "off"
 # (answers without thinking). Chat clients can override it per request.
 reasoning_effort = "xhigh"
 # Extra llama-server arguments, e.g. ["--metrics"].

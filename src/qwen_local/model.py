@@ -15,7 +15,7 @@ GB = 1000**3
 
 
 def wanted_files(cfg: Config, *, vision: bool) -> list[str]:
-    files = [cfg.model.file]
+    files = list(cfg.model.files)
     if vision:
         files.append(cfg.model.mmproj_file)
     return files
@@ -50,7 +50,8 @@ def download(cfg: Config, *, vision: bool = False) -> list[Path]:
 
     paths = []
     for f in files:
-        # Resumes partial downloads and skips files that match the remote version.
+        # Skips a file that matches the revision. One that differs is deleted and downloaded
+        # again in full, and so is one whose download was interrupted.
         path = hf_hub_download(cfg.model.repo, f, revision=cfg.model.revision, local_dir=local_dir)
         paths.append(Path(path))
     return paths

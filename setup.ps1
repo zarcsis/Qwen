@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Sets up everything needed to run Qwen3.8-27B locally.
+    Sets up everything needed to run Qwen4-35B-A3B locally.
 
 .DESCRIPTION
     1. Installs uv if it is missing (winget, or the official installer).
@@ -9,7 +9,7 @@
     4. Downloads a prebuilt llama.cpp (CUDA build matching your driver) into .\runtime.
     5. Downloads the model into .\models.
 
-    Safe to re-run: finished steps are skipped and interrupted downloads resume.
+    Safe to re-run: finished steps and files that are already downloaded are skipped.
 
 .EXAMPLE
     .\setup.ps1

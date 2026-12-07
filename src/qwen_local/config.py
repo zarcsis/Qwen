@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,9 +13,11 @@ from qwen_local import QwenError
 
 CONFIG_FILE = "config.toml"
 LOCAL_CONFIG_FILE = "config.local.toml"
-# Levels the Qwen3.8 chat template accepts (any other value makes it raise),
-# plus "off", which disables thinking altogether.
-REASONING_EFFORTS = ("xhigh", "medium", "low", "off")
+# Levels the Qwen4 chat template accepts (any other value makes it raise);
+# "off" disables thinking altogether.
+REASONING_EFFORTS = ("xhigh", "high", "low", "off")
+# A GGUF split into several files: "name-00001-of-00002.gguf".
+_SPLIT_SUFFIX = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 
 
 def project_root() -> Path:
@@ -47,7 +50,21 @@ class ModelConfig:
 
     @property
     def path(self) -> Path:
+        """The file llama.cpp is pointed at; for a split GGUF, its first part."""
         return self.local_dir / self.file
+
+    @property
+    def files(self) -> tuple[str, ...]:
+        """Every file of the model: `file` names the first part of a split GGUF."""
+        match = _SPLIT_SUFFIX.search(self.file)
+        if not match:
+            return (self.file,)
+        stem, count = self.file[: match.start()], int(match.group(2))
+        return tuple(f"{stem}-{i:05d}-of-{count:05d}.gguf" for i in range(1, count + 1))
+
+    @property
+    def paths(self) -> tuple[Path, ...]:
+        return tuple(self.local_dir / f for f in self.files)
 
     @property
     def mmproj_path(self) -> Path:
@@ -77,8 +94,11 @@ class ServerConfig:
     host: str
     port: int
     ctx_size: int
+    min_ctx_size: int
     gpu_layers: str
+    moe_cache: str
     fit_target_mib: int
+    load_mode: str
     cache_type_k: str
     cache_type_v: str
     flash_attn: str
@@ -196,12 +216,20 @@ def load(path: Path | None = None) -> Config:
         raise QwenError(f"{CONFIG_FILE}: reasoning_effort must be one of {', '.join(REASONING_EFFORTS)}")
     if _get(s, "ctx_size", int, "server") < 0:
         raise QwenError(f"{CONFIG_FILE}: ctx_size must be 0 (automatic) or a number of tokens")
+    if _get(s, "min_ctx_size", int, "server") < 1:
+        raise QwenError(f"{CONFIG_FILE}: min_ctx_size must be a number of tokens")
+    moe_cache = str(s.get("moe_cache", "auto"))
+    if moe_cache not in ("auto", "off") and not moe_cache.isdecimal():
+        raise QwenError(f'{CONFIG_FILE}: moe_cache must be "auto", "off" or a size in MiB')
     server = ServerConfig(
         host=_get(s, "host", str, "server"),
         port=_get(s, "port", int, "server"),
         ctx_size=_get(s, "ctx_size", int, "server"),
+        min_ctx_size=_get(s, "min_ctx_size", int, "server"),
         gpu_layers=str(gpu_layers),
+        moe_cache=moe_cache,
         fit_target_mib=_get(s, "fit_target_mib", int, "server"),
+        load_mode=_get(s, "load_mode", str, "server"),
         cache_type_k=_get(s, "cache_type_k", str, "server"),
         cache_type_v=_get(s, "cache_type_v", str, "server"),
         flash_attn=_get(s, "flash_attn", str, "server"),

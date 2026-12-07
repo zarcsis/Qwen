@@ -15,12 +15,12 @@ from qwen_local.config import Config
 
 HELP = """Commands:
   /think on|off            turn thinking on or off
-  /effort xhigh|medium|low thinking depth
+  /effort xhigh|high|low   thinking depth
   /reset                   start a new conversation
   /exit                    quit (also Ctrl+C or Ctrl+Z, Enter)
   \"\"\"                      start or end a multi-line message"""
 
-EFFORTS = ("xhigh", "medium", "low")
+EFFORTS = ("xhigh", "high", "low")
 
 
 @dataclass
@@ -85,11 +85,20 @@ def wait_until_ready(client: httpx.Client, base_url: str, timeout: float) -> Non
         time.sleep(1)
 
 
+def thinking_kwargs(think: bool, effort: str | None = None) -> dict[str, Any]:
+    """Chat template arguments that turn thinking off, or on at an effort level (None: the server default)."""
+    if not think:
+        # llama-server adds its default effort to every request, and the Qwen4 template raises
+        # when enable_thinking is false while the effort is anything but "off".
+        return {"enable_thinking": False, "reasoning_effort": "off"}
+    kwargs: dict[str, Any] = {"enable_thinking": True}
+    if effort:
+        kwargs["reasoning_effort"] = effort
+    return kwargs
+
+
 def _request_body(cfg: Config, settings: ChatSettings, messages: list[dict[str, Any]]) -> dict[str, Any]:
     preset = cfg.thinking if settings.think else cfg.instruct
-    template_kwargs: dict[str, Any] = {"enable_thinking": settings.think}
-    if settings.think and settings.effort:
-        template_kwargs["reasoning_effort"] = settings.effort
     body: dict[str, Any] = {
         "model": cfg.model.alias,
         "messages": messages,
@@ -100,7 +109,7 @@ def _request_body(cfg: Config, settings: ChatSettings, messages: list[dict[str, 
         "min_p": preset.min_p,
         "presence_penalty": preset.presence_penalty,
         "repeat_penalty": preset.repeat_penalty,
-        "chat_template_kwargs": template_kwargs,
+        "chat_template_kwargs": thinking_kwargs(settings.think, settings.effort),
     }
     if settings.max_tokens:
         body["max_tokens"] = settings.max_tokens
@@ -240,6 +249,6 @@ def run(cfg: Config, base_url: str, settings: ChatSettings, *, prompt: str | Non
                 continue
             assistant: dict[str, Any] = {"role": "assistant", "content": reply.content}
             if reply.reasoning:
-                # The Qwen3.8 template keeps earlier reasoning in context (preserved thinking).
+                # The Qwen4 template keeps earlier reasoning in context (preserve_thinking).
                 assistant["reasoning_content"] = reply.reasoning
             messages.append(assistant)

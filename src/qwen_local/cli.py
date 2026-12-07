@@ -60,12 +60,14 @@ def cmd_doctor(cfg: Config) -> int:
 
     print("Model")
     row("repo", f"{cfg.model.repo}@{cfg.model.revision}")
-    for label, path in (("weights", cfg.model.path), ("vision", cfg.model.mmproj_path)):
+    # A split GGUF has several weight files; only the first row carries the label.
+    weights = [("weights" if i == 0 else "", path, True) for i, path in enumerate(cfg.model.paths)]
+    for label, path, required in (*weights, ("vision", cfg.model.mmproj_path, False)):
         if path.is_file():
             row(label, f"{path.name}  {path.stat().st_size / GB:.2f} GB")
         else:
             row(label, f"{path.name}  not downloaded")
-            ok = ok and label != "weights"
+            ok = ok and not required
     cfg.model.dir.mkdir(parents=True, exist_ok=True)
     row("disk free", f"{shutil.disk_usage(cfg.model.dir).free / GB:.0f} GB in {cfg.model.dir}")
 
@@ -76,7 +78,8 @@ def cmd_doctor(cfg: Config) -> int:
     except httpx.TransportError:
         state = "not running"
     # A running server already holds the VRAM, so a fit estimate would be meaningless.
-    if state == "not running" and (report := server.fit_report(cfg, server.ServeOptions())):
+    downloaded = all(path.is_file() for path in cfg.model.paths)
+    if state == "not running" and downloaded and (report := server.plan_memory(cfg, server.ServeOptions()).report):
         row("fit", report)
 
     print("Server")
@@ -97,7 +100,7 @@ def cmd_setup(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="qwen", description="Run Qwen3.8-27B locally with llama.cpp.")
+    parser = argparse.ArgumentParser(prog="qwen", description="Run Qwen4-35B-A3B locally with llama.cpp.")
     parser.add_argument("--config", type=Path, help="config file (default: config.toml in the project)")
     sub = parser.add_subparsers(dest="command", required=True, metavar="command")
 
@@ -110,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("install-llama", help="download a prebuilt llama.cpp")
     p.add_argument("--upgrade", action="store_true", help="replace the installed build with the newest one")
-    p.add_argument("--release", help="build tag such as b12728, or 'latest' (default: from config)")
+    p.add_argument("--release", help="build tag such as b13045, or 'latest' (default: from config)")
     p.add_argument("--backend", help="auto, cuda, cuda-13.5, cuda-12.4, vulkan or cpu (default: from config)")
 
     p = sub.add_parser("download", help="download the model from Hugging Face")

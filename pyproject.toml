@@ -1,7 +1,7 @@
 [project]
 name = "qwen-local"
 version = "0.1.0"
-description = "Run Qwen3.8-27B (GGUF, IQ4_XS) locally with llama.cpp"
+description = "Run Qwen4-35B-A3B (GGUF) locally with llama.cpp"
 readme = "README.md"
 requires-python = ">=3.15,<3.16"
 dependencies = [

@@ -1,4 +1,4 @@
-"""Run Qwen3.8-27B locally with llama.cpp."""
+"""Run Qwen4-35B-A3B locally with llama.cpp."""
 
 
 class QwenError(Exception):

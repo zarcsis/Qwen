@@ -26,6 +26,9 @@ API = "https://api.github.com/repos/ggml-org/llama.cpp"
 BUILD_TAG = re.compile(r"^b\d+$")
 CURRENT_FILE = "current.json"
 SERVER_EXE = "llama-server.exe"
+# The oldest build this project was tested with. Builds from before Qwen4 do not load the
+# model, and the options that place it in memory are recent too.
+MIN_BUILD = 13045
 
 
 @dataclass(frozen=True)
@@ -90,11 +93,19 @@ def _cuda_version(backend: str) -> tuple[int, int] | None:
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
-def compatibility_problem(installed: Installed) -> str | None:
-    """Why the installed build does not suit this machine's GPU and driver, or None.
+def too_old(installed: Installed) -> bool:
+    """Whether the installed build is older than the oldest one tested with the model."""
+    return bool(BUILD_TAG.match(installed.tag)) and int(installed.tag[1:]) < MIN_BUILD
 
-    Matters after a GPU swap: e.g. a CUDA 12.4 build has no native code for RTX 50 cards.
+
+def compatibility_problem(installed: Installed) -> str | None:
+    """Why the installed build does not suit the model or this machine's GPU and driver, or None.
+
+    Matters after a model change, and after a GPU swap: e.g. a CUDA 12.4 build has no native
+    code for RTX 50 cards.
     """
+    if too_old(installed):
+        return f"the installed build {installed.tag} is older than b{MIN_BUILD}, the oldest one tested with this model"
     cuda = _cuda_version(installed.backend)
     if cuda is None:
         return None
@@ -292,10 +303,10 @@ def install(cfg: Config, *, upgrade: bool = False, release: str | None = None, b
         if problem is None:
             print(f"llama.cpp {installed.tag} ({installed.backend}) is installed: {installed.bin_dir}")
             return installed
-        if cfg.llama.backend not in ("auto", "cuda"):
+        if not too_old(installed) and cfg.llama.backend not in ("auto", "cuda"):
             print(f"warning: {problem}; llama_cpp.backend = {cfg.llama.backend!r} is set explicitly, keeping it.")
             return installed
-        # The GPU or driver changed since the install: fetch a build that matches them.
+        # The model, the GPU or the driver changed since the install: fetch a build that matches them.
         print(f"llama.cpp: {problem}; installing a matching build.")
 
     plan = find_plan(release or cfg.llama.release, backend or cfg.llama.backend)

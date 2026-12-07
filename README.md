@@ -1,8 +1,8 @@
 # qwen-local
 
-Run [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) locally on Windows with
+Run [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) locally on Windows with
 [llama.cpp](https://github.com/ggml-org/llama.cpp), using the
-[Unsloth Dynamic IQ4_XS](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) GGUF (14.35 GB).
+[Unsloth Dynamic IQ4_XS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) GGUF (32 GB).
 You get a web chat UI, an OpenAI-compatible API, and a terminal chat client.
 
 Everything stays inside this folder: the Python interpreter (`.python`), the virtual
@@ -11,17 +11,23 @@ environment (`.venv`), llama.cpp (`runtime`) and the model weights (`models`).
 ## Requirements
 
 - Windows 10/11 x64, PowerShell 7 or Windows PowerShell 5.1
-- NVIDIA GPU with 16 GB VRAM or more for full speed and a recent driver. Tested on an
-  RTX 4080 and an RTX 5070 Ti; nothing in the setup is specific to one card (see
-  [Changing the GPU](#changing-the-gpu)). With less free VRAM, llama.cpp keeps some layers
-  on the CPU: it still works, only slower. Without an NVIDIA GPU, the CPU build is used.
-- ~20 GB free disk space (model 14.35 GB, llama.cpp ~1 GB, optional vision projector 0.9 GB)
+- NVIDIA GPU with 16 GB of VRAM or more and a recent driver. Tested on an RTX 4080; nothing
+  in the setup is specific to one card (see [Changing the GPU](#changing-the-gpu)). The
+  model does not fit in 16 GB, so part of it stays in RAM
+  (see [Speed and memory](#speed-and-memory)). Without an NVIDIA GPU, the CPU build of
+  llama.cpp is used; that was not tested with this model.
+- 32 GB of RAM. On a 16 GB card, full speed needs ~16 GiB of it available when the server
+  starts.
+- ~35 GB free on an SSD: model 32.04 GB, llama.cpp ~1 GB, optional vision projector 0.9 GB.
+  llama.cpp keeps reading a third of the model from the disk while it runs.
+- A recent llama.cpp (tested with b13045). `setup.ps1` installs the latest build, and
+  replaces an installed one that is older than b13045.
 - [uv](https://docs.astral.sh/uv/); `setup.ps1` installs it when it is missing
 
 ## Quick start
 
 ```powershell
-.\setup.ps1     # uv, Python, dependencies, llama.cpp, model download (resumable)
+.\setup.ps1     # uv, Python, dependencies, llama.cpp, model download (32 GB)
 .\serve.ps1     # start the server; keep this window open
 ```
 
@@ -34,8 +40,6 @@ Open http://127.0.0.1:8080 for the web UI, or chat in a second terminal:
 For image input, run `.\setup.ps1 -Vision` (downloads the 0.9 GB vision projector) and
 start the server with `.\serve.ps1 --vision`.
 
-For ~1.5x faster generation with a smaller context, see [Speed and memory](#speed-and-memory).
-
 ## Commands
 
 `.\qwen.ps1 <command>` runs the CLI with the project's Python. Once `setup.ps1` has run,
@@ -43,7 +47,7 @@ For ~1.5x faster generation with a smaller context, see [Speed and memory](#spee
 
 | Command | What it does |
 | --- | --- |
-| `doctor` | Shows the GPU, free VRAM and what fits in it, installed llama.cpp, files and server status |
+| `doctor` | Shows the GPU, free VRAM and how the model will be placed, installed llama.cpp, files and server status |
 | `setup [--vision] [--upgrade-llama]` | `install-llama` + `download` + `doctor` |
 | `install-llama [--upgrade] [--release bNNNN] [--backend cuda-13.5]` | Downloads a prebuilt llama.cpp from GitHub |
 | `download [--vision]` | Downloads the model files from Hugging Face |
@@ -51,7 +55,7 @@ For ~1.5x faster generation with a smaller context, see [Speed and memory](#spee
 | `chat [-p "question"] [--no-think] [--effort low] [--hide-thinking]` | Terminal chat; `-p` asks once and exits |
 | `bench [--profile default\|mtp] [--runs 3] [--ctx N] [--prompt "..."]` | Starts its own server per profile and measures prompt and generation speed |
 
-`serve.ps1` and `chat.ps1` pass their arguments through, e.g. `.\serve.ps1 --ctx 16384`.
+`serve.ps1` and `chat.ps1` pass their arguments through, e.g. `.\serve.ps1 --ctx 131072`.
 Options that `serve` does not know go to `llama-server` unchanged: `.\serve.ps1 --metrics`.
 `--dry-run` prints the resulting `llama-server` command line.
 
@@ -65,87 +69,138 @@ Settings live in [config.toml](config.toml). Put personal overrides in `config.l
 
 ```toml
 [server]
-mtp = true
-reasoning_effort = "low"
+ctx_size = 131072
+reasoning_effort = "high"
 ```
 
 Main settings:
 
-- `server.ctx_size = 0`: llama.cpp picks the largest context window that fits in the free
-  VRAM with every layer on the GPU, keeping `fit_target_mib` (1 GiB) free for other
-  programs. On a 16 GB card that is 20-26K tokens, depending on what else uses VRAM; with
-  more VRAM it grows, up to the model's 262,144 tokens. Only 16 of the model's 64 layers use
-  attention (the rest are Gated DeltaNet with a fixed-size state), so the KV cache is small:
-  about 34 KiB per token at `q8_0`. A fixed value is possible, but see
-  [Speed and memory](#speed-and-memory) for what happens when it does not fit.
-- `server.gpu_layers = "auto"`: llama.cpp fits as many layers on the GPU as free VRAM
-  allows; with an automatic context, it shrinks the context first.
-- `server.reasoning_effort`: `xhigh` (the model's default, longest thinking), `medium`,
+- `server.ctx_size = 0`: automatic. When the whole model fits in the free VRAM, llama.cpp
+  picks the largest context window that fits with it, up to the model's 1,048,576 tokens.
+  When it does not fit (a 16 GB card), the context is `server.min_ctx_size`: 65,536 tokens.
+  A token of context takes ~14 KiB of VRAM at `q8_0`: 0.9 GiB for 65,536 tokens, 3.4 GiB
+  for 262,144. On a 16 GB card a larger context leaves less VRAM for the experts.
+- `server.moe_cache = "auto"`: how the model is split between the GPU and RAM when it does
+  not fit in the VRAM; see [Speed and memory](#speed-and-memory).
+- `server.reasoning_effort`: `xhigh` (longest thinking), `high` (the model's own default),
   `low`, or `off`.
 - `sampling.thinking` / `sampling.instruct`: the sampling settings the Qwen team recommends
   for each mode.
-- `model.repo` / `model.file`: to try another quant, e.g. bartowski's
-  `Qwen3.8-27B-IQ4_XS.gguf` (15.48 GB, which needs more VRAM).
+- `model.file`: to try another quant from the same repository, e.g. the smaller
+  `UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf`. The model is a GGUF split into
+  two files; name the first, and the second is downloaded with it.
+- `model.revision`: the commit of the model repository to use. The repository replaces
+  its files from time to time. To update, put a newer commit there and run
+  `.\qwen.ps1 download`, which downloads the changed files again in full.
 - `llama_cpp.release`: `latest` or a pinned build tag. Update with
   `.\qwen.ps1 install-llama --upgrade`.
 
 ## Using the API
 
 The server speaks the OpenAI Chat Completions API at `http://127.0.0.1:8080/v1`; the model
-name is `qwen3.8-27b` and no API key is needed.
+name is `qwen4-35b-a3b` and no API key is needed.
 
 ```python
 from openai import OpenAI
 
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
 response = client.chat.completions.create(
-    model="qwen3.8-27b",
+    model="qwen4-35b-a3b",
     messages=[{"role": "user", "content": "Hello!"}],
-    # Optional: thinking control per request.
-    extra_body={"chat_template_kwargs": {"enable_thinking": True, "reasoning_effort": "low"}},
+    # Optional: thinking depth for this request.
+    reasoning_effort="low",
 )
 print(response.choices[0].message.content)
 ```
 
-The reasoning comes back separately in `message.reasoning_content`. Requests without thinking
-should use the instruct sampling: `temperature=0.7, top_p=0.8, presence_penalty=1.5`.
+The reasoning comes back separately in `message.reasoning_content`.
+
+`reasoning_effort` takes `low`, `high` or `xhigh`, and `none` to answer without thinking;
+the server rejects `minimal`, `medium` and `max`, which the model does not have. Requests
+without thinking should use the instruct sampling:
+`temperature=0.7, top_p=0.8, presence_penalty=1.5`.
+
+Two things differ from Qwen3:
+
+- `chat_template_kwargs: {"enable_thinking": false}` alone fails with "Conflicting thinking
+  settings", because the server adds its default effort to the request. Send
+  `reasoning_effort: "none"` instead.
+- When the server itself runs with `reasoning_effort = "off"`, a request turns thinking on
+  with `chat_template_kwargs: {"enable_thinking": true}`, plus `reasoning_effort` for a
+  level other than `high`.
 
 ## Speed and memory
 
-Generation speed in tokens/s with llama.cpp b12728: the same prompt, 400 tokens without
-thinking, median of 3 runs (`.\qwen.ps1 bench` repeats the measurement on your machine):
+Qwen4-35B-A3B is a mixture-of-experts model. Each of its 40 layers has 256 experts and a
+token uses 8 of them, so the model reads far less memory per token than a dense model of
+its size. At 4 bits it consists of:
 
-| Setup | RTX 4080 | RTX 5070 Ti |
+| Part | Size | Where it goes on a 16 GB card |
 | --- | --- | --- |
-| Current defaults: automatic context (26K tokens), all layers on the GPU | - | 47 |
-| Current defaults with `--mtp` (automatic context 13.5K) | - | 70 |
-| Previous defaults: fixed 32K context, 512 MiB margin | 40 | 40, often 20-33 |
-| Previous defaults with MTP and a 16K context | 62-66 | 65-66 |
-| Decoding without the server (`llama-bench`, tg128) | - | 50.5 |
-| Other apps holding ~3.7 GB of VRAM, some layers on the CPU | 25 | - |
+| Experts | 16.3 GiB | RAM, with the most used ones cached in VRAM |
+| Everything else in the layers | 2.0 GiB | VRAM |
+| Context of 65,536 tokens and working buffers | ~3 GiB | VRAM |
+| N-gram embedding table (the second model file) | 10.7 GiB | Stays on the disk; llama.cpp reads the rows it needs |
 
-The RTX 4080 numbers were measured before it was replaced, so it has no results for the
-current defaults. On the RTX 5070 Ti, prompt processing runs at 1,350-1,500 tokens/s
-(3,000-token prompt) and 2,150 tokens/s in `llama-bench` (pp512).
+When the whole model fits in the free VRAM, llama.cpp places it there; that needs about
+22 GiB free and was not tested. When it does not, `serve` picks one of two splits from the
+RAM that is available at that moment, and prints which one and why:
 
-- Generation speed is set by memory bandwidth: each token reads all 13 GB of weights. The
-  RTX 5070 Ti has 896 GB/s against the RTX 4080's 717 GB/s, which puts it ~25% ahead when
-  the model fits comfortably (50.5 tokens/s in `llama-bench`; the same ratio gives ~40 for
-  the RTX 4080). Sampling in the server costs another ~3 tokens/s.
-- With the old fixed 32K context, the model, KV cache and buffers left only ~300 MiB of VRAM.
-  Windows then moved part of the server's memory into system RAM, which made generation
-  slow and erratic and hid the RTX 5070 Ti's advantage. The automatic context with a 1 GiB
-  margin avoids that; `doctor` and `serve` print the context and layers that fit.
-- MTP (multi-token prediction) uses the draft layer built into the model file to guess the
-  next tokens; about 58% of the guesses are accepted. It takes ~0.5 GiB of VRAM, which the
-  server subtracts from the automatic context, so the context roughly halves.
-- Browsers, games and other GPU apps reduce the free VRAM and therefore the context. When
-  even a 4K context does not fit, layers move to the CPU and generation slows down a lot.
+- **Expert cache** (16 GiB of RAM or more available): all experts stay in RAM, in the Windows
+  file cache, and the VRAM that is left (~8.5 GiB) holds the most used ones. The fastest
+  generation.
+- **Experts of some layers on the CPU** (12-16 GiB available): llama.cpp's own placement.
+  The experts of half the layers go to the GPU; the other half stay in RAM and run on the
+  CPU. Slower generation, faster prompt processing, and it takes ~12 GiB of RAM.
+
+With less RAM than that, the expert cache is used and llama.cpp reads the experts from the
+disk as it needs them.
+
+Measured on an RTX 4080 with llama.cpp b13045 (i9-13900KF, 32 GB of RAM, Windows 11, driver
+621.47), in tokens/s, with a 65,536-token context. Generation: 400 tokens without thinking,
+after two warm-up answers; prompt: 3,000 tokens; medians of 4 to 10 runs (`.\qwen.ps1 bench`
+repeats the measurement on your machine).
+
+| Setup | Generation | Prompt |
+| --- | --- | --- |
+| Expert cache (default with 16 GiB of RAM available) | 84 | 1,330-1,460 |
+| Experts of 20 layers on the CPU (default with 12-16 GiB available, or `moe_cache = "off"`) | 68-70 | 1,880-2,120 |
+| The same with `--mtp` | 71 | 1,700 |
+| Expert cache, experts read from the disk (default with less than 12 GiB available) | 60 | 370 |
+| Qwen3.8-27B, the previous model: all on the GPU, 26K context | 33-39 | 1,570-1,890 |
+
+- The split is chosen when the server starts. If other programs take the RAM later,
+  Windows drops experts from the file cache, and answers slow down until they are read
+  again. Next to memory-hungry programs, `moe_cache = "off"` is the steadier choice.
+- With experts on the CPU, generation also depends on what else uses the CPU: 55-63
+  tokens/s while a compiler was running.
+- With the expert cache, the first answers after a start are slower, while the cache fills
+  with the experts that the text uses: 49, 70 and 81 tokens/s for the first three answers
+  of 400 tokens, then 81-94.
+- Long prompts are processed faster than the 3,000-token one of the benchmark: a
+  50,000-token prompt ran at 1,890 tokens/s with the expert cache.
+- `server.ubatch_size = 2048` matters with the expert cache, because every step of prompt
+  processing uploads the experts it uses: 1,300 tokens/s at 2048, 940 at 1024, 90 at 256.
+- MTP (multi-token prediction, `--mtp`) uses the draft layer built into the model file to
+  guess the next tokens. On this card it brought nothing. With the experts of some layers
+  on the CPU: 71 tokens/s with two draft tokens (56% of the guesses accepted) and 65 with
+  three (43%), against 68-70 without. With the expert cache it was not faster either, and
+  the draft layer takes 0.8 GiB of VRAM from the cache. It may pay off on a GPU that holds
+  the whole model, as it did for Qwen3.8; that was not tested.
+- `server.load_mode = "mmap"` lets Windows take the experts' RAM back when other programs
+  need it. With `"auto"` llama.cpp pins them in RAM, which was no faster.
+- Browsers, games and other GPU apps reduce the free VRAM and therefore the expert cache.
+  Generation was at 81-84 tokens/s with a cache of 8.4 GiB or more, 64 with 6 GiB and 49
+  with 3 GiB.
 - On Windows, set *CUDA - Sysmem Fallback Policy* to *Prefer No Sysmem Fallback* in the
   NVIDIA Control Panel (for `llama-server.exe`, or globally). Otherwise the driver may
-  silently move VRAM into system RAM, which is far slower than llama.cpp's own CPU offload.
+  silently move VRAM into system RAM, which is far slower than llama.cpp's own placement.
 - Vision keeps the projector on the CPU by default (`mmproj_offload = false`) so it does not
   take VRAM from the model; set it to `true` if you have room.
+
+Qwen3.8-27B ran at 39 tokens/s on the RTX 4080 and 47 on an RTX 5070 Ti with llama.cpp
+b12728 (64 and 70 with MTP), and processed prompts at 1,890 and 1,440 tokens/s; with b13045
+the RTX 4080 gave 33 and ~1,650. Qwen4 has not been measured on the RTX 5070 Ti.
 
 ## Changing the GPU
 
@@ -158,7 +213,7 @@ driver, run `.\setup.ps1` again:
   code for every GPU present. RTX 50 cards (Blackwell, compute capability 12.0) need a build
   made with CUDA 12.8 or newer, which means the CUDA 13 build. GPUs older than the RTX 20
   series (compute capability below 7.5) need the CUDA 12 build.
-- The automatic context adapts to the new card's VRAM.
+- The placement of the model and the context adapt to the new card's VRAM.
 
 `.\qwen.ps1 bench` then measures the new card; each run is appended to
 `runtime\bench\results.jsonl`.
