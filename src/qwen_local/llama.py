@@ -57,10 +57,40 @@ def _client() -> httpx.Client:
     return httpx.Client(headers=headers, follow_redirects=True, timeout=httpx.Timeout(30.0, read=300.0))
 
 
+def _gh_cli_token() -> str | None:
+    """The github.com token of the GitHub CLI when it is installed and signed in, else None."""
+    gh = shutil.which("gh")
+    if not gh:
+        return None
+    cmd = [gh, "auth", "token", "--hostname", "github.com"]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    token = result.stdout.strip()
+    return token if result.returncode == 0 and token else None
+
+
+def _rate_limited(response: httpx.Response) -> bool:
+    return response.status_code in (403, 429) and response.headers.get("x-ratelimit-remaining") == "0"
+
+
 def _get_json(client: httpx.Client, url: str, **params: Any) -> Any:
     response = client.get(url, params=params)
-    if response.status_code == 403 and response.headers.get("x-ratelimit-remaining") == "0":
-        raise QwenError("GitHub API rate limit reached; wait an hour or set GITHUB_TOKEN.")
+    if _rate_limited(response) and "Authorization" not in client.headers and (token := _gh_cli_token()):
+        # Anonymous requests are limited to 60 an hour per IP address. A signed-in GitHub CLI
+        # has a token with a limit of its own; it is used only once the anonymous limit is hit.
+        auth = {"Authorization": f"Bearer {token}"}
+        retry = client.get(url, params=params, headers=auth)
+        if retry.status_code != 401:  # 401: the CLI's token has expired or was revoked
+            print("GitHub API rate limit reached for anonymous requests; using the GitHub CLI's token.")
+            client.headers.update(auth)
+            response = retry
+    if _rate_limited(response):
+        raise QwenError(
+            "GitHub API rate limit reached; wait an hour, sign in to the GitHub CLI (gh auth login) "
+            "or set GITHUB_TOKEN."
+        )
     if response.status_code == 404:
         raise QwenError(f"Not found on GitHub: {url}")
     response.raise_for_status()
