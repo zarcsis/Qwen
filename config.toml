@@ -38,25 +38,31 @@ server = ""
 host = "127.0.0.1"
 port = 8080
 # Context window in tokens. The model supports up to 1048576; each token of context costs
-# ~14 KiB of VRAM at q8_0, so 65536 tokens take ~0.9 GiB and 262144 take ~3.4 GiB.
+# ~14 KiB of VRAM at q8_0, so 262144 tokens take ~3.4 GiB and 65536 take ~0.9 GiB.
 # 0 is automatic: the largest context that fits in the free VRAM together with the whole
 # model, but at least min_ctx_size. When the model and min_ctx_size tokens do not fit
-# (GPUs with less than ~24 GB), the context is min_ctx_size.
+# (GPUs with less than 32 GB), the context is min_ctx_size.
+# On a 16 GB card the context takes its VRAM from the experts (see moe_cache): with its
+# working buffers, 262144 tokens take 3.1 GiB more than 65536, and generation is slower.
+# For a smaller and faster context: .\serve.ps1 --ctx 65536
 ctx_size = 0
-min_ctx_size = 65536
+min_ctx_size = 262144
 # "auto" places the weights for the free VRAM (see moe_cache). A number forces that many
 # layers onto the GPU and turns the automatic placement off.
 gpu_layers = "auto"
 # What to do when the model does not fit in the free VRAM. Its 256 experts per layer are
-# 16.3 of its 18.2 GiB, and a token uses only 8 of them. Speeds are for an RTX 4080 (16 GB).
+# 16.3 of its 18.2 GiB, and a token uses only 8 of them. Sizes and speeds are for an
+# RTX 4080 (16 GB); most speeds were measured with a 65536-token context, which leaves
+# 3.1 GiB more VRAM for the experts than the default one (see min_ctx_size).
 #   "auto"  keep all experts in RAM and give the VRAM that is left to a cache of the most
-#           used ones: ~8.5 GiB of cache, 84 tokens/s. That needs ~16 GiB of RAM available
-#           when the server starts; with less, llama.cpp reads experts from disk (60 tokens/s,
-#           and prompts are processed 4 times slower), so "auto" then uses the placement
-#           of "off" if there is RAM for that (~12 GiB).
+#           used ones: ~5 GiB of cache (~8.5 GiB and 84 tokens/s with 65536 tokens). That
+#           needs ~16 GiB of RAM available when the server starts; with less, llama.cpp
+#           reads experts from disk: 30 tokens/s (49-60 with 65536 tokens), and prompts
+#           are processed 4 times slower. So "auto" then uses the placement of "off" if
+#           there is RAM for that (~14.5 GiB; ~12 GiB with 65536 tokens).
 #   "off"   llama.cpp's own placement: the experts of as many layers as fit go to the GPU,
-#           the other layers' experts run on the CPU. 68-70 tokens/s, and prompts are
-#           processed 1.4 times faster than with the cache.
+#           the other layers' experts run on the CPU. With 65536 tokens: 68-70 tokens/s,
+#           and prompts are processed 1.4 times faster than with the cache.
 #   a size in MiB forces a cache of that size.
 moe_cache = "auto"
 # VRAM in MiB that the placement leaves free. Windows, browsers and launchers keep

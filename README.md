@@ -55,7 +55,7 @@ start the server with `.\serve.ps1 --vision`.
 | `chat [-p "question"] [--no-think] [--effort low] [--hide-thinking]` | Terminal chat; `-p` asks once and exits |
 | `bench [--profile default\|mtp] [--runs 3] [--ctx N] [--prompt "..."]` | Starts its own server per profile and measures prompt and generation speed |
 
-`serve.ps1` and `chat.ps1` pass their arguments through, e.g. `.\serve.ps1 --ctx 131072`.
+`serve.ps1` and `chat.ps1` pass their arguments through, e.g. `.\serve.ps1 --ctx 65536`.
 Options that `serve` does not know go to `llama-server` unchanged: `.\serve.ps1 --metrics`.
 `--dry-run` prints the resulting `llama-server` command line.
 
@@ -69,7 +69,7 @@ Settings live in [config.toml](config.toml). Put personal overrides in `config.l
 
 ```toml
 [server]
-ctx_size = 131072
+ctx_size = 65536
 reasoning_effort = "high"
 ```
 
@@ -77,9 +77,10 @@ Main settings:
 
 - `server.ctx_size = 0`: automatic. When the whole model fits in the free VRAM, llama.cpp
   picks the largest context window that fits with it, up to the model's 1,048,576 tokens.
-  When it does not fit (a 16 GB card), the context is `server.min_ctx_size`: 65,536 tokens.
-  A token of context takes ~14 KiB of VRAM at `q8_0`: 0.9 GiB for 65,536 tokens, 3.4 GiB
-  for 262,144. On a 16 GB card a larger context leaves less VRAM for the experts.
+  When it does not fit (a 16 GB card), the context is `server.min_ctx_size`: 262,144 tokens.
+  A token of context takes ~14 KiB of VRAM at `q8_0`: 3.4 GiB for 262,144 tokens, 0.9 GiB
+  for 65,536. On a 16 GB card a smaller context leaves more VRAM for the experts and
+  generates faster; see [Speed and memory](#speed-and-memory).
 - `server.moe_cache = "auto"`: how the model is split between the GPU and RAM when it does
   not fit in the VRAM; see [Speed and memory](#speed-and-memory).
 - `server.reasoning_effort`: `xhigh` (longest thinking), `high` (the model's own default),
@@ -139,36 +140,47 @@ its size. At 4 bits it consists of:
 | --- | --- | --- |
 | Experts | 16.3 GiB | RAM, with the most used ones cached in VRAM |
 | Everything else in the layers | 2.0 GiB | VRAM |
-| Context of 65,536 tokens and working buffers | ~3 GiB | VRAM |
+| Context of 262,144 tokens and working buffers | ~6 GiB | VRAM |
 | N-gram embedding table (the second model file) | 10.7 GiB | Stays on the disk; llama.cpp reads the rows it needs |
 
 When the whole model fits in the free VRAM, llama.cpp places it there; that needs about
-22 GiB free and was not tested. When it does not, `serve` picks one of two splits from the
+25 GiB free and was not tested. When it does not, `serve` picks one of two splits from the
 RAM that is available at that moment, and prints which one and why:
 
 - **Expert cache** (16 GiB of RAM or more available): all experts stay in RAM, in the Windows
-  file cache, and the VRAM that is left (~8.5 GiB) holds the most used ones. The fastest
-  generation.
-- **Experts of some layers on the CPU** (12-16 GiB available): llama.cpp's own placement.
-  The experts of half the layers go to the GPU; the other half stay in RAM and run on the
-  CPU. Slower generation, faster prompt processing, and it takes ~12 GiB of RAM.
+  file cache, and the VRAM that is left (~5 GiB) holds the most used ones.
+- **Experts of some layers on the CPU** (14.5-16 GiB available): llama.cpp's own placement.
+  The experts of 13 of the 40 layers go to the GPU; those of the other 27 stay in RAM and
+  run on the CPU. It takes ~14.5 GiB of RAM.
 
 With less RAM than that, the expert cache is used and llama.cpp reads the experts from the
 disk as it needs them.
 
-Measured on an RTX 4080 with llama.cpp b13045 (i9-13900KF, 32 GB of RAM, Windows 11, driver
-621.47), in tokens/s, with a 65,536-token context. Generation: 400 tokens without thinking,
-after two warm-up answers; prompt: 3,000 tokens; medians of 4 to 10 runs (`.\qwen.ps1 bench`
-repeats the measurement on your machine).
+The context shares the VRAM with the experts. With their working buffers, 262,144 tokens
+take 3.1 GiB more than 65,536. With `--ctx 65536` the expert cache is ~8.5 GiB, the experts
+of 20 layers fit on the GPU instead of 13, and that placement is used with 12-16 GiB of RAM
+available.
 
-| Setup | Generation | Prompt |
-| --- | --- | --- |
-| Expert cache (default with 16 GiB of RAM available) | 84 | 1,330-1,460 |
-| Experts of 20 layers on the CPU (default with 12-16 GiB available, or `moe_cache = "off"`) | 68-70 | 1,880-2,120 |
-| The same with `--mtp` | 71 | 1,700 |
-| Expert cache, experts read from the disk (default with less than 12 GiB available) | 60 | 370 |
-| Qwen3.8-27B, the previous model: all on the GPU, 26K context | 33-39 | 1,570-1,890 |
+Most of the measurements were made with a 65,536-token context, which was the default
+before: on an RTX 4080 with llama.cpp b13045 (i9-13900KF, 32 GB of RAM, Windows 11, driver
+621.47), in tokens/s. Generation: 400 tokens without thinking, after two warm-up answers;
+prompt: 3,000 tokens; medians of 4 to 10 runs. `.\qwen.ps1 bench --ctx 65536` repeats
+them on your machine; without `--ctx` it measures the default context.
 
+| Setup | Context | Generation | Prompt |
+| --- | --- | --- | --- |
+| Expert cache, 16 GiB of RAM available | 65,536 | 84 | 1,330-1,460 |
+| Experts of 20 layers on the CPU (12-16 GiB available, or `moe_cache = "off"`) | 65,536 | 68-70 | 1,880-2,120 |
+| The same with `--mtp` | 65,536 | 71 | 1,700 |
+| Expert cache, experts read from the disk (less than 12 GiB available) | 65,536 | 60 | 370 |
+| The same with b13046, 7-10 GiB available, 3 runs | 65,536 | 49 | 310 |
+| The same with the default context | 262,144 | 30 | 340 |
+| Qwen3.8-27B, the previous model: all on the GPU | 26K | 33-39 | 1,570-1,890 |
+
+- The default context was measured only with the experts read from the disk, where it
+  generates at 30 tokens/s against 49 with 65,536 tokens. With 16 GiB of RAM available it
+  was not measured. Its expert cache is ~5 GiB, so the cache sizes below suggest about 60
+  tokens/s instead of 84.
 - The split is chosen when the server starts. If other programs take the RAM later,
   Windows drops experts from the file cache, and answers slow down until they are read
   again. Next to memory-hungry programs, `moe_cache = "off"` is the steadier choice.
@@ -190,8 +202,8 @@ repeats the measurement on your machine).
 - `server.load_mode = "mmap"` lets Windows take the experts' RAM back when other programs
   need it. With `"auto"` llama.cpp pins them in RAM, which was no faster.
 - Browsers, games and other GPU apps reduce the free VRAM and therefore the expert cache.
-  Generation was at 81-84 tokens/s with a cache of 8.4 GiB or more, 64 with 6 GiB and 49
-  with 3 GiB.
+  With a 65,536-token context and the experts in RAM, generation was at 81-84 tokens/s with
+  a cache of 8.4 GiB or more, 64 with 6 GiB and 49 with 3 GiB.
 - On Windows, set *CUDA - Sysmem Fallback Policy* to *Prefer No Sysmem Fallback* in the
   NVIDIA Control Panel (for `llama-server.exe`, or globally). Otherwise the driver may
   silently move VRAM into system RAM, which is far slower than llama.cpp's own placement.
